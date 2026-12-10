@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lp: the learning-profile engine shared by the profiling, learn-session and skill-check skills.
+"""lp: the learning-profile engine shared by the profiling, learn-session, skill-check and interview-grill skills.
 
 All state lives in a local git repo (default ~/Documents/Personal/learning-profile, override with
 LEARNING_PROFILE_DIR). profile.json is the source of truth; PROFILE.md is rendered from it.
@@ -19,7 +19,8 @@ STATUSES = ["unassessed", "does-not-know", "learning", "needs-practice", "verifi
 LEVELS = ["none", "aware", "beginner", "working", "advanced", "expert"]
 INTERVALS = [1, 3, 7, 14, 30, 60, 120]  # Leitner boxes 1..7, in days
 PASS, PARTIAL = 80, 60
-DIRS = ["sessions", "lessons", "labs", "exams", "sources"]
+INTERVIEW_PASS = 75
+DIRS = ["sessions", "lessons", "labs", "exams", "interviews", "sources"]
 
 
 def today():
@@ -52,7 +53,8 @@ def topic(p, tid):
 def new_topic(name):
     return {"name": name, "family": None, "parent": None, "status": "unassessed", "level": 0,
             "claimed_level": None, "target_level": 3, "work": False, "prereqs": {}, "evidence": [],
-            "gaps": [], "box": 0, "next_review": None, "sessions": 0, "history": []}
+            "gaps": [], "box": 0, "next_review": None, "sessions": 0, "history": [],
+            "cv": False, "interview": None}
 
 
 def parse_prereqs(items):
@@ -106,12 +108,22 @@ def schedule(t, box):
     t["next_review"] = (today() + dt.timedelta(days=INTERVALS[t["box"] - 1])).isoformat()
 
 
-def apply_record(p, tid, kind, score=None, passed=None, level=None, note="", gaps=None, force=False):
+def rough_level(score, level):
+    """Placement-style rough level from one score at a tested level."""
+    if score >= PASS:
+        return level
+    return max(level - 1, 0) if score >= 40 else max(level - 2, 0)
+
+
+def apply_record(p, tid, kind, score=None, passed=None, level=None, note="", gaps=None, force=False,
+                 interview=None):
     t = topic(p, tid)
     if score is not None and not 0 <= score <= 100:
         die("score is a percentage 0-100")
+    if kind == "interview":
+        passed = None
     if passed is None and score is not None:
-        passed = score >= PASS
+        passed = score >= (INTERVIEW_PASS if kind == "interview" else PASS)
     entry = {"date": today().isoformat(), "type": kind, "score": score, "passed": passed}
     if level is not None:
         entry["level"] = level
@@ -154,21 +166,40 @@ def apply_record(p, tid, kind, score=None, passed=None, level=None, note="", gap
             die("placement needs --score and --level (level tested)")
         if t["status"] == "verified":
             die("topic is verified; use a review or a skill-check instead")
-        if score >= PASS:
-            t["level"] = level
-        elif score >= 40:
-            t["level"] = max(level - 1, 0)
-        else:
-            t["level"] = max(level - 2, 0)
+        t["level"] = rough_level(score, level)
         if t["status"] != "learning":
             t["status"] = "needs-practice" if t["level"] >= 2 else "does-not-know"
         schedule(t, 1)
         msgs.append("placement sets a rough level only; run skill-check to verify")
+    elif kind == "interview":
+        if score is None or level is None:
+            die("interview needs --score (%) and --level (depth level grilled to)")
+        t["interview"] = {"date": entry["date"], "level": level, "score": score, "passed": passed}
+        if t["status"] in ("unassessed", "does-not-know"):
+            t["level"] = rough_level(score, level)
+            t["status"] = "needs-practice" if t["level"] >= 2 else "does-not-know"
+            schedule(t, 1)
+            msgs.append("interview on an unassessed topic sets a rough level only; run skill-check to verify")
+        elif passed:
+            schedule(t, t["box"] + 1)
+        elif score < PARTIAL:
+            schedule(t, 1)
+            if t["status"] == "verified":
+                t["status"] = "needs-practice"
+                msgs.append("demoted verified -> needs-practice (failed an interview); run skill-check again later")
+        else:
+            schedule(t, max(1, t["box"]))
     elif kind == "check":
         if score is None or passed is None or level is None:
             die("check needs --score (MCQ %), --lab-passed/--lab-failed and --level (level tested)")
+        if level >= 4 and interview is None:
+            die("level 4+ checks also need --interview-score (the interview-defense part)")
         entry["lab_passed"] = passed
-        entry["passed"] = passed and score >= PASS
+        entry["passed"] = passed and score >= PASS and (interview is None or interview >= INTERVIEW_PASS)
+        if interview is not None:
+            entry["interview_score"] = interview
+            t["interview"] = {"date": entry["date"], "level": level, "score": interview,
+                              "passed": interview >= INTERVIEW_PASS}
         if entry["passed"]:
             t["status"], t["level"] = "verified", max(t["level"], level)
             schedule(t, max(t["box"], 4))
@@ -210,14 +241,29 @@ def suggestions(p):
     d = due(p)
     if d:
         s.append({"action": "review", "topics": d[:6], "why": f"{len(d)} topic(s) due for spaced review"})
+    checks = []
     for k, t in T.items():
         if t["work"] and t["status"] == "unassessed":
-            s.append({"action": "skill-check", "topic": k, "why": "used at work but level not verified"})
+            checks.append({"action": "skill-check", "topic": k, "why": "used at work but level not verified"})
+    for k, t in T.items():
+        if t.get("cv") and not t["work"] and t["status"] == "unassessed":
+            checks.append({"action": "skill-check", "topic": k, "why": "on your CV but level not verified"})
     act = active_topics(p)
+    cont = []
     for k in act:
-        last = next((h["type"] for h in reversed(T[k]["history"]) if h["type"] != "review"), None)
+        last = next((h["type"] for h in reversed(T[k]["history"]) if h["type"] not in ("review", "interview")), None)
         nxt = {"learn": "mcq", "mcq": "lab", "lab": "learn"}.get(last, "learn")
-        s.append({"action": nxt, "topic": k, "why": f"continue active topic (last session: {last or 'none'})"})
+        cont.append({"action": nxt, "topic": k, "why": f"continue active topic (last session: {last or 'none'})"})
+    focus_first = p["user"].get("focus_first")
+    if focus_first:
+        for c in checks:
+            c["why"] += " (deferred: focus-first is on)"
+    s += cont + checks if focus_first else checks + cont
+    for k, t in T.items():
+        iv = t.get("interview") or {}
+        if t.get("cv") and t["status"] == "verified" and not (iv.get("passed") and iv.get("level", 0) >= t["level"]):
+            s.append({"action": "interview", "topic": k,
+                      "why": f"CV topic verified at {t['level']} but not yet defended in an interview at that depth"})
     for k, t in T.items():
         if t["status"] == "needs-practice":
             recent = [h for h in t["history"][-6:] if h["type"] in ("mcq", "lab", "review") and h.get("passed")]
@@ -257,7 +303,7 @@ def path_order(p):
         seen.add(k)
         if k in todo:
             order.append(k)
-    for k in sorted(todo, key=lambda k: (not T[k]["work"], k)):
+    for k in sorted(todo, key=lambda k: (not T[k]["work"], not T[k].get("cv"), k)):
         visit(k)
     return order
 
@@ -276,16 +322,22 @@ def render(p):
     if u.get("goals"):
         L += ["**Goals:**", *[f"- {g}" for g in u["goals"]], ""]
     L += [f"**Confirmed by user:** {'yes' if p.get('verified_by_user') else 'NO, profile is a draft'}", ""]
+    if u.get("focus_first"):
+        L += ["**Focus first:** on (the active topic comes before pending skill-checks)", ""]
     act, d = active_topics(p), due(p)
     L += [f"**Active topic:** {', '.join(act) or 'none'}  ", f"**Due for review:** {', '.join(d) or 'none'}", ""]
-    L += ["## Skills", "", "| Topic | Status | Level (target) | Work | Next review | Gaps |", "|---|---|---|---|---|---|"]
+    L += ["## Skills", "", "| Topic | Status | Level (target) | Work / CV | Interview | Next review | Gaps |",
+          "|---|---|---|---|---|---|---|"]
     for k in sorted(T, key=lambda k: (T[k]["family"] or "", T[k]["parent"] or "", k)):
         t = T[k]
         name = t["name"] + (f" ({k})" if k != t["name"].lower() else "")
         lv = f"{t['level']} {LEVELS[t['level']]} ({t['target_level']})"
         if t.get("claimed_level") is not None and t["status"] == "unassessed":
             lv += f", claims {t['claimed_level']}"
-        L.append(f"| {name} | {t['status']} | {lv} | {'yes' if t['work'] else ''} | {t['next_review'] or ''} "
+        wc = ", ".join(x for x, on in (("work", t["work"]), ("cv", t.get("cv"))) if on)
+        iv = t.get("interview")
+        ivs = f"L{iv['level']} {iv['score']}% {'pass' if iv['passed'] else 'fail'}" if iv else ""
+        L.append(f"| {name} | {t['status']} | {lv} | {wc} | {ivs} | {t['next_review'] or ''} "
                  f"| {'; '.join(t['gaps'][:3])} |")
     order = path_order(p)
     if order:
@@ -338,6 +390,7 @@ def cmd_add(a):
     if a.claimed is not None: t["claimed_level"] = lvl(a.claimed)
     if a.target is not None: t["target_level"] = lvl(a.target)
     if a.work is not None: t["work"] = a.work
+    if a.cv is not None: t["cv"] = a.cv
     for e in a.evidence or []:
         if e not in t["evidence"]: t["evidence"].append(e)
     save(p)
@@ -381,8 +434,16 @@ def cmd_user(a):
     if a.summary: u["summary"] = a.summary
     for r in a.role or []:
         if r not in u["roles"]: u["roles"].append(r)
+    for g in a.rm_goal or []:
+        if g.isdigit() and 1 <= int(g) <= len(u["goals"]):
+            u["goals"].pop(int(g) - 1)
+        elif g in u["goals"]:
+            u["goals"].remove(g)
+        else:
+            die(f"no goal '{g}'. Goals: " + "; ".join(f"{i}. {x}" for i, x in enumerate(u["goals"], 1)))
     for g in a.goal or []:
         if g not in u["goals"]: u["goals"].append(g)
+    if a.focus_first is not None: u["focus_first"] = a.focus_first
     if a.verified: p["verified_by_user"] = True
     save(p)
     print("user updated" + (" and marked confirmed" if a.verified else ""))
@@ -399,7 +460,7 @@ def cmd_record(a):
     p = load()
     passed = True if a.passed else False if a.failed else None
     for m in apply_record(p, a.id, a.type, a.score, passed, None if a.level is None else lvl(a.level),
-                          a.note or "", a.gap, a.force):
+                          a.note or "", a.gap, a.force, a.interview_score):
         print(m)
     save(p)
 
@@ -498,6 +559,7 @@ def main():
     x.add_argument("--prereq", action="append", help="id:level, repeatable")
     x.add_argument("--claimed", type=int); x.add_argument("--target", type=int)
     x.add_argument("--work", action=argparse.BooleanOptionalAction, default=None)
+    x.add_argument("--cv", action=argparse.BooleanOptionalAction, default=None, help="listed on the user's CV")
     x.add_argument("--evidence", action="append"); x.set_defaults(f=cmd_add)
 
     x = sp.add_parser("set", help="change status/level/target/gaps (user-confirmed changes)")
@@ -510,17 +572,21 @@ def main():
     x = sp.add_parser("user", help="update user info")
     x.add_argument("--name"); x.add_argument("--summary"); x.add_argument("--role", action="append")
     x.add_argument("--goal", action="append"); x.add_argument("--verified", action="store_true", help="user confirmed the profile")
+    x.add_argument("--rm-goal", action="append", help="remove a goal by its exact text or 1-based number")
+    x.add_argument("--focus-first", action=argparse.BooleanOptionalAction, default=None,
+                   help="list the active topic before pending skill-checks")
     x.set_defaults(f=cmd_user)
 
     x = sp.add_parser("start", help="make a topic the active one (checks prereqs + focus rule)")
     x.add_argument("id"); x.add_argument("--force", action="store_true"); x.set_defaults(f=cmd_start)
 
     x = sp.add_parser("record", help="record a finished session")
-    x.add_argument("id"); x.add_argument("--type", required=True, choices=["learn", "mcq", "lab", "review", "check", "placement"])
+    x.add_argument("id"); x.add_argument("--type", required=True, choices=["learn", "mcq", "lab", "review", "check", "placement", "interview"])
     x.add_argument("--score", type=int, help="percent 0-100 (MCQ part for check)")
     g = x.add_mutually_exclusive_group()
     g.add_argument("--passed", "--lab-passed", action="store_true"); g.add_argument("--failed", "--lab-failed", action="store_true")
-    x.add_argument("--level", type=int, help="level tested (check/placement)"); x.add_argument("--note"); x.add_argument("--gap", action="append")
+    x.add_argument("--level", type=int, help="level tested (check/placement/interview)"); x.add_argument("--note"); x.add_argument("--gap", action="append")
+    x.add_argument("--interview-score", type=int, help="interview-defense %% (check at level 4+)")
     x.add_argument("--force", action="store_true"); x.set_defaults(f=cmd_record)
 
     x = sp.add_parser("record-results", help="record an interactive-mcq results JSON (topic tags = topic ids)")

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Interview grill"
+  short_description: "Hardcore mock technical interview on one skill"
+policy:
+  allow_implicit_invocation: true

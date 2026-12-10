@@ -1,6 +1,6 @@
 # Profile model
 
-Shared by `profiling`, `learn-session` and `skill-check`. The engine (`scripts/lp.py`) enforces these rules.
+Shared by `profiling`, `learn-session`, `skill-check` and `interview-grill`. The engine (`scripts/lp.py`) enforces these rules.
 Never edit `profile.json` by hand.
 
 ## Topics
@@ -10,6 +10,9 @@ Never edit `profile.json` by hand.
 - **prereqs**: `{topic-id: minimum level}`. Add them whenever one topic builds on another. A topic cannot start
   until every prereq has that level *and* has been assessed.
 - **work**: true if the user uses it at their job. Work topics are verified first and get priority.
+- **cv**: true if the topic is on the user's CV. CV topics should be defensible in an interview: target ≥ 4, verified by
+  skill-check, then a passed interview at that depth (`$LP next` suggests `interview` until then).
+- **interview**: the last interview result `{date, level, score, passed}`, set by interview-grill or a level-4+ skill-check.
 - **evidence**: where a claim comes from (resume line, project, chat history). **gaps**: specific weak points.
 
 ## Levels (0–5)
@@ -33,9 +36,17 @@ Default target: 3, and 4–5 for the user's core work stack or stated goals.
 | does-not-know | tested or confirmed unknown | skill-check, or an MCQ under 40% |
 | learning | the one active new topic | first learn session (`lp start`) |
 | needs-practice | knows it, but it isn't reliable yet | 2 passed practice sessions, a partial skill-check, or a failed review of a verified topic |
-| verified | MCQ ≥ 80% **and** a hands-on lab passed at a given level | skill-check only |
+| verified | MCQ ≥ 80% **and** a hands-on lab passed at a given level (**and** interview ≥ 75% at level 4+) | skill-check only |
 
 **Focus rule:** only one topic may be `learning` at a time. Reviews of other topics can still be mixed in.
+
+**Focus first** (user setting `focus_first`): `lp next` lists the active topic before pending skill-checks, which are
+marked deferred. Use it when the user wants to finish their current topic (for example a book) first.
+
+## Interviews
+`lp record <id> --type interview --score N --level D` (D = depth grilled to, 1–5; pass ≥ 75%). A pass moves the
+topic up one Leitner box. Under 60% sends it back to box 1 and demotes a verified topic to needs-practice. On an
+unassessed topic it sets a rough level, like a placement. Interviews never set `verified`.
 
 ## Spaced repetition (Leitner)
 Boxes 1–7, review after 1, 3, 7, 14, 30, 60 and 120 days.

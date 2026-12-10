@@ -4,8 +4,8 @@ description: Build and maintain the user's local learning profile of skills, lev
 ---
 # Learning profile
 
-This is the foundation for `learn-session` (runs learning, MCQ and lab sessions) and `skill-check`
-(verifies a level). All three share one engine and one data model:
+This is the foundation for `learn-session` (runs learning, MCQ and lab sessions), `skill-check` (verifies a level)
+and `interview-grill` (mock technical interviews). All four share one engine and one data model:
 
 - Engine: `LP="python3 -I ~/.agents/skills/profiling/scripts/lp.py"` (run `$LP -h`)
 - Model: statuses, levels, prerequisites, spacing: [references/profile-model.md](references/profile-model.md). Read it before changing topics.
@@ -38,18 +38,21 @@ secrets, hostnames or credentials into the profile.
 
 ## 3. Draft, confirm, decide
 1. Draft topics from the evidence: id, family, parent, prereqs (see the model's conventions), `claimed_level`,
-   `work`, `target_level` from goals, and one evidence line each. Split big areas into sessionable subtopics.
+   `work`, `cv` (listed on their CV: these need target 4, so they can be defended in interviews), `target_level` from goals,
+   and one evidence line each. Split big areas into sessionable subtopics.
 2. Show the draft as a table (topic, claimed level, work?, target, why) and **ask the user to correct it**.
    Ask specifically about anything inferred from chats.
-3. Write it: `$LP add <id> --name ... --family ... --prereq x:3 --claimed N --target N --work --evidence "..."`,
-   and `$LP user --summary ... --role ... --goal ...`.
+3. Write it: `$LP add <id> --name ... --family ... --prereq x:3 --claimed N --target N --work --cv --evidence "..."`,
+   and `$LP user --summary ... --role ... --goal ...`. Remove an outdated goal with `--rm-goal <number or text>`.
+   If the user wants their current topic (for example a book) ahead of the pending skill-checks, set `$LP user --focus-first`.
 4. Only after the user explicitly confirms: `$LP user --verified`.
 5. Decide: run `$LP next` and `$LP status`. Tell the user their gaps (work topics that are unverified or below
    target, missing prereqs on the path to their goals) and the first 3 steps. Unverified work topics go to `skill-check` first.
 6. `$LP sync -m "profile: initial"`.
 
 ## 4. Ongoing use
-- **"What next / my gaps"**: `$LP next`. Explain each item in plain words, then offer to start it with `learn-session` or `skill-check`.
+- **"What next / my gaps"**: `$LP next`. Explain each item in plain words, then offer to start it with `learn-session`,
+  `skill-check` or `interview-grill`.
 - **"Update my profile"** (new job, new tech at work, new goal): add or adjust topics, show the change, then confirm and sync.
 - Statuses and levels change only through recorded sessions. `verified` comes only from `skill-check`.
   Use a manual `$LP set` only when the user asks for it, and add a note.
