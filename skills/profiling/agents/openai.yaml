@@ -1,0 +1,5 @@
+interface:
+  display_name: "Profiling"
+  short_description: "Build and update your learning profile"
+policy:
+  allow_implicit_invocation: true

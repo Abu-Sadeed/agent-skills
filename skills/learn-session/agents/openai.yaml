@@ -1,0 +1,5 @@
+interface:
+  display_name: "Learn session"
+  short_description: "Run a personalised study session"
+policy:
+  allow_implicit_invocation: true

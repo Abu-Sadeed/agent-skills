@@ -1,0 +1,5 @@
+interface:
+  display_name: "Skill check"
+  short_description: "Verify your level in a skill"
+policy:
+  allow_implicit_invocation: true
